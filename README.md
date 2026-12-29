@@ -1,153 +1,145 @@
 # ManiSkill Diffusion Policy: Push-T Experiments
 
-![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)
-![Built with ❤️](https://img.shields.io/badge/built%20with-%E2%9D%A4-red)
-
-This repository contains the notebooks for training, evaluating, and steering **visual-based diffusion policies** on the **Push-T** robotic manipulation task using the **ManiSkill** environment.
-
----
-
-## Reproduce Results
-
-1. Download the contents of this repository.
-2. Create a folder in Google Drive called diffusionpolicy.
-3. Upload the contents of this repository into that folder.
-
----
-
-## Directory Structure
-
-```
-maniskill-diffusion/
-├── diffusion_policy/                # Core diffusion policy implementation
-│   ├── evaluate.py                  # Evaluation functions
-│   ├── make_env.py                  # Environment creation utilities
-│   └── ...                          # Models, agents, and utilities
-├── runs/                            # Logs and checkpoints
-├── wandb/                           # Weights & Biases experiment logs
-├── baselines.sh                     # Script for running baselines
-├── *.ipynb                          # Notebooks for demos and evaluation
-├── setup.py                         # Project installation script
-└── README.md                        # This file
-```
-
----
-
-## Demo Video
+Training, evaluating and steering diffusion policies on the Push-T
+manipulation task (`PushT-v1`) in [ManiSkill 3](https://github.com/haosulab/ManiSkill).
+The code adapts ManiSkill's diffusion policy baseline and adds experiments
+with state-based and RGB-D policies, longer prediction horizons, harder
+evaluation configurations, and sample-and-score trajectory steering.
 
 ![Push-T episode](gif/pusht-traj-ep69.gif)
 
----
+## Install
 
-## Setup Instructions
-
-### 1. Install Dependencies
-- **Python** 3.8+ recommended
-- Install ManiSkill and other packages:
+Verified on Linux with Python 3.10 (install and imports only; see
+"What was verified" below):
 
 ```bash
+python3.10 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 pip install -e .
-pip install mani_skill tyro diffusers tensorboard wandb
 ```
 
-> **Tip:** Make sure ManiSkill is set up with the `physx_cuda` simulator for best performance.
+`requirements.txt` pins the versions that were tested. ManiSkill needs a
+Vulkan-capable GPU driver to create any environment, including state-only
+ones. The original runs used Google Colab with a CUDA GPU and the
+`physx_cuda` simulator backend.
 
----
-
-### 2. Download Demonstrations
-Download Push-T demonstrations using ManiSkill's utilities:
+## Minimal run
 
 ```bash
-python -m mani_skill.utils.download_demo PushT-v1
+python train.py --help
 ```
 
----
+This lists all training options. Running an actual training job needs a GPU
+with Vulkan and the demonstration data below.
 
-## Running Experiments
+## Reproducing results
 
-### State-Based Diffusion Policy
+1. Download the Push-T demonstrations (saved to `~/.maniskill/demos/PushT-v1/rl/`):
 
-#### Training
-```bash
-python train.py --env-id PushT-v1 \
-  --demo-path /path/to/trajectory.state.pd_ee_delta_pose.physx_cuda.h5 \
-  --control-mode pd_ee_delta_pose --sim-backend physx_cuda \
-  --num-demos 600 --max_episode_steps 100 \
-  --total_iters 30000 --exp-name diffusion_policy-PushT-v1-state
+   ```bash
+   python -m mani_skill.utils.download_demo PushT-v1
+   ```
+
+2. Convert them to the observation mode you want to train on:
+
+   ```bash
+   # state observations
+   python -m mani_skill.trajectory.replay_trajectory \
+     --traj-path ~/.maniskill/demos/PushT-v1/rl/trajectory.none.pd_ee_delta_pose.physx_cuda.h5 \
+     --use-env-states -c pd_ee_delta_pose -o state \
+     --save-traj --num-envs 1024 -b physx_cuda
+
+   # RGB-D observations
+   python -m mani_skill.trajectory.replay_trajectory \
+     --traj-path ~/.maniskill/demos/PushT-v1/rl/trajectory.none.pd_ee_delta_pos.physx_cuda.h5 \
+     --use-env-states -c pd_ee_delta_pos -o rgbd \
+     --save-traj --num-envs 256 -b physx_cuda
+   ```
+
+3. Train. State-based policy:
+
+   ```bash
+   python train.py --env-id PushT-v1 \
+     --demo-path ~/.maniskill/demos/PushT-v1/rl/trajectory.state.pd_ee_delta_pose.physx_cuda.h5 \
+     --control-mode pd_ee_delta_pose --sim-backend physx_cuda \
+     --num-demos 600 --max_episode_steps 100 \
+     --total_iters 30000 --exp-name diffusion_policy-PushT-v1-state
+   ```
+
+   RGB-D policy (horizons are set with `--obs-horizon`, `--act-horizon` and
+   `--pred-horizon`):
+
+   ```bash
+   python train_rgbd.py --env-id PushT-v1 \
+     --demo-path ~/.maniskill/demos/PushT-v1/rl/trajectory.rgbd.pd_ee_delta_pos.physx_cuda.h5 \
+     --control-mode pd_ee_delta_pos --sim-backend physx_cuda \
+     --num-demos 600 --max_episode_steps 100 \
+     --total_iters 30000 --exp-name diffusion_policy-PushT-v1-rgbd
+   ```
+
+   Add `--track` to log to Weights & Biases (needs a wandb account). The
+   default seed is 1 (`--seed`). Checkpoints, TensorBoard logs and evaluation
+   videos go to `runs/<exp-name>/`.
+
+4. Evaluate on harder configurations with `diffusion_policy.evaluate.evaluate`;
+   see `pusht_rgbd_eval_hard_config.ipynb`.
+
+5. Steering: `train_rgbd_steering.py` samples several action sequences at
+   inference, scores them (smoothness, directionality or task-specific
+   metrics) and executes the best one. See `pusht_rgbd_demo_steering.ipynb`.
+
+`baselines.sh` runs state and RGB baselines with 100 demonstrations on
+PickCube, PushCube, PushT, StackCube, PegInsertionSide and DrawTriangle.
+
+The notebooks were written for Google Colab: they mount Google Drive and
+expect this repository at `/content/drive/MyDrive/diffusionpolicy/`. The PPO
+notebooks call ManiSkill's `ppo.py` and `ppo_rgb.py`, which are not included
+here; they come from the ManiSkill repository's `examples/baselines/ppo/`.
+
+### What was verified
+
+On a CPU-only Linux machine with Python 3.10: the install above, `--help` for
+all four training scripts, and an offline check that loads the committed
+state-policy checkpoint
+(`runs/diffusion_policy-PushT-v1-state-00_rl_demos-/checkpoints/best_eval_success_at_end.pt`)
+into the `Agent` in `train.py`, runs one training step on random tensors and
+samples an action of shape (1, 8, 6).
+
+Not verified: environment creation, demonstration download and conversion,
+training, evaluation, steering and all notebooks. These need a GPU with
+Vulkan and network access to the ManiSkill demonstration host.
+
+## Results
+
+- State-based policies: training is stable, but task success stays low even
+  though the loss drops quickly.
+- Visual policies: show multimodal behavior but rarely complete the task.
+  Longer prediction and action horizons give diminishing returns.
+- Steering: sample-and-score steering did not clearly improve success. Simple
+  scoring functions did not align well with the task goal; value-guided or
+  human-in-the-loop scoring are possible next steps.
+
+Training logs, checkpoints and evaluation videos for the Push-T runs are in
+`runs/`.
+
+## Repository layout
+
 ```
-
-#### Example Notebook
-See [`pusht_state.ipynb`](pusht_state.ipynb) for training and evaluation walkthrough.
-
----
-
-### Visual-Based Diffusion Policy
-
-#### Training
-```bash
-python train_rgbd.py --env-id PushT-v1 \
-  --demo-path /path/to/trajectory.rgbd.pd_ee_delta_pos.physx_cuda.h5 \
-  --control-mode pd_ee_delta_pos --sim-backend physx_cuda \
-  --num-demos 600 --max_episode_steps 100 \
-  --total_iters 30000 --exp-name diffusion_policy-PushT-v1-rgbd
+diffusion_policy/          policy network (conditional 1D U-Net), visual encoder,
+                           env creation, evaluation and data utilities
+train.py                   state-based diffusion policy training
+train_rgbd.py              RGB-D diffusion policy training
+train_rgbd_2b.py           same code as train_rgbd.py; used for the rgbd-2b runs
+train_rgbd_steering.py     RGB-D training with sample-and-score steering at inference
+baselines.sh               baseline runs on other ManiSkill tasks
+*.ipynb                    Colab notebooks for the experiments
+runs/                      TensorBoard logs, checkpoints and videos
+gif/                       demo animation
 ```
-
-#### Example Notebook
-See:
-- [`pusht_rgbd_demo.ipynb`](pusht_rgbd_demo.ipynb) for visual policy examples.
-- [`train_rgbd.py`](train_rgbd.py) and [`train_rgbd_2b.py`](train_rgbd_2b.py) for training the diffusion policy.
-
-### Evaluation on Hard Configurations
-
-Evaluate policies on harder task setups using:
-
-```python
-from diffusion_policy.evaluate import evaluate
-
-metrics = evaluate(
-    n=250,
-    agent=agent,
-    eval_envs=envs,
-    device=agent.device,
-    sim_backend=args.sim_backend,
-    progress_bar=True
-)
-```
-
-> For an example, see [`pusht_rgbd_eval_hard_config.ipynb`](pusht_rgbd_eval_hard_config.ipynb).
-
----
-
-### Steering Techniques
-
-**Trajectory Steering:**
-- At inference, sample multiple trajectories.
-- Score trajectories based on smoothness, directionality, or task-specific metrics.
-- Execute the highest scoring action sequence.
-
-See:
-- [`pusht_rgbd_demo_steering.ipynb`](pusht_rgbd_demo_steering.ipynb)
-- [`train_rgbd_steering.py`](train_rgbd_steering.py)
-
-**Note:**  
-Simple scoring functions did not align well with true task goals. Future directions could include value-guided or human-in-the-loop steering methods.
-
----
-
-## Analysis and Results
-
-- **State-Based Policies:**  
-  Training is stable, but task success rates remain low despite rapid loss decrease.
-
-- **Visual-Based Policies:**  
-  Policies display multimodal behavior but struggle to complete the task. Extending the prediction/action horizon yields diminishing returns.
-
-- **Steering Attempts:**  
-  FK-style steering (sampling + scoring) does not significantly improve success, likely due to challenges in scoring and visuomotor mapping.
-
----
 
 ## References
 
-- [ManiSkill Repository](https://github.com/haosulab/ManiSkill)
-- [Diffusion Policy (Xie et al., 2023)](https://arxiv.org/pdf/2303.04137)
+- [ManiSkill](https://github.com/haosulab/ManiSkill)
+- [Diffusion Policy (Chi et al., 2023)](https://arxiv.org/abs/2303.04137)
